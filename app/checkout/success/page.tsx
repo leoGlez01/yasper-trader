@@ -13,16 +13,16 @@ export default async function CheckoutSuccessPage({
 
   return (
     <section className="mx-auto max-w-2xl px-6 py-16">
-      <h1 className="text-3xl font-bold text-gold-light">¡Pago confirmado! 🎉</h1>
+      <h1 className="text-3xl font-bold text-gold-light">¡Suscripción confirmada! 🎉</h1>
       <p className="mt-4 text-foreground/70">
-        Solo falta un paso para desbloquear tu acceso al grupo de Telegram.
+        Solo falta un paso para activar tu acceso a los grupos de Telegram.
       </p>
 
       <div className="mt-10 rounded-2xl border border-panel-border bg-panel p-8 space-y-6">
         <Step
           number={1}
           title="Conecta tu Telegram"
-          description="Toca el botón para abrir un chat privado con nuestro bot — así sabremos que fuiste tú quien pagó."
+          description="Toca el botón para abrir un chat privado con nuestro bot y vincular tu suscripción."
         >
           {deepLink ? (
             <a
@@ -41,7 +41,7 @@ export default async function CheckoutSuccessPage({
         <Step
           number={2}
           title="Solicita unirte a los dos grupos"
-          description="El bot te enviará los enlaces del grupo del Curso y del grupo VIP. Ábrelos y toca &quot;Solicitar unirse&quot; en cada uno — te aprobaremos automáticamente en cuanto confirmemos tu pago."
+          description="El bot te enviará los enlaces del grupo del Curso y del grupo VIP. Solicita unirte a ambos; aprobaremos tu acceso mientras tu suscripción esté al día."
         />
       </div>
     </section>

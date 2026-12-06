@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { sendMessage, type TelegramChatJoinRequest, type TelegramMessage } from "@/lib/telegram";
 import { hasPaid, tryApproveIfEligible } from "@/lib/access";
-import { handleAdminCommand } from "@/lib/telegram-admin";
+import { handleSubscriptionAdminCommand } from "@/lib/subscription-admin";
 
 // Único chequeo de autenticidad del webhook de Telegram: un header secreto
 // compartido (Telegram no firma el body). Sin esto, cualquiera podría
@@ -29,15 +29,14 @@ export async function POST(req: NextRequest) {
       if (update.message.text.startsWith("/start")) {
         await handleStart(update.message);
       } else {
-        await handleAdminCommand(update.message);
+        await handleSubscriptionAdminCommand(update.message);
       }
     }
   } catch (error) {
     console.error("Error procesando update de Telegram", error);
+    return NextResponse.json({ error: "update processing failed" }, { status: 500 });
   }
 
-  // Siempre 200: Telegram reintenta agresivamente cualquier respuesta que no sea 2xx,
-  // y ya manejamos nuestros propios errores/idempotencia internamente.
   return NextResponse.json({ ok: true });
 }
 
@@ -74,18 +73,18 @@ async function handleJoinRequest(joinRequest: TelegramChatJoinRequest) {
   await tryApproveIfEligible(telegramUserId);
 }
 
-const JOIN_INSTRUCTIONS = 'Abre cada enlace y toca "Solicitar unirse" — te aprobaremos automáticamente en cuanto confirmemos tu pago:';
+const JOIN_INSTRUCTIONS = 'Abre cada enlace y toca "Solicitar unirse" — aprobaremos el acceso cuando tu suscripción esté confirmada:';
 
-// Un solo pago da acceso a los dos grupos, así que los enlaces siempre van juntos.
+// Una sola suscripción da acceso a ambos grupos, así que los enlaces van juntos.
 function groupsMessage(intro: string): string {
   const cursoLink = process.env.NEXT_PUBLIC_TELEGRAM_CURSO_JOIN_LINK;
   const vipLink = process.env.NEXT_PUBLIC_TELEGRAM_VIP_JOIN_LINK;
   return `${intro}\n\n${JOIN_INSTRUCTIONS}\n\nGrupo Curso: ${cursoLink}\nGrupo VIP: ${vipLink}`;
 }
 
-// Si esta persona ya tiene una compra registrada, se le pasan los dos enlaces en
+// Si esta persona ya tiene una suscripción válida, se le pasan los dos enlaces en
 // vez de un error. Hace falta porque el deep link puede llegar ya usado (el
-// cliente reabre la página de éxito, reutiliza el enlace, o compra por segunda
+// cliente reabre la página de éxito, reutiliza el enlace, o se suscribe de nuevo
 // vez y el token nuevo choca con el Telegram que ya tenía vinculado): ninguna de
 // esas situaciones debe dejar a quien ya pagó sin acceso.
 async function sendGroupsIfAlreadyPaid(
@@ -117,7 +116,7 @@ async function handleStart(message: TelegramMessage) {
   if (!token) {
     const served = await sendGroupsIfAlreadyPaid(telegramUserId, null, "👋 Ya tienes el acceso activo, aquí van tus grupos:");
     if (served) return;
-    await sendMessage(telegramUserId, "Hola 👋 Usa el enlace que recibiste tras tu compra para conectar tu cuenta.");
+    await sendMessage(telegramUserId, "Hola 👋 Inicia tu suscripción desde la web y usa el enlace de conexión que recibirás al terminar.");
     return;
   }
 
@@ -134,7 +133,7 @@ async function handleStart(message: TelegramMessage) {
       "👋 Ya tienes el acceso activo, aquí van tus grupos:",
     );
     if (served) return;
-    await sendMessage(telegramUserId, "Ese enlace no es válido o ya fue usado. Si acabas de comprar, contáctanos para ayudarte.");
+    await sendMessage(telegramUserId, "Ese enlace no es válido o ya fue usado. Si acabas de suscribirte, contáctanos para ayudarte.");
     return;
   }
 
@@ -145,10 +144,8 @@ async function handleStart(message: TelegramMessage) {
 
   if (linkError) {
     if (linkError.code === DUPLICATE_KEY) {
-      // Este Telegram ya estaba atado a otra fila de `people` (típico cuando el
-      // cliente ya había comprado antes y esta compra creó una fila nueva). Si
-        // esa otra fila tiene compra, quien escribe ES ese cliente: se le pasan
-        // los grupos en lugar de dejarlo con un "contáctanos".
+      // Este Telegram ya estaba vinculado a otra persona. Si esa otra cuenta
+      // tiene una suscripción válida, se le pasan los grupos.
       const served = await sendGroupsIfAlreadyPaid(
         telegramUserId,
         null,
@@ -157,22 +154,28 @@ async function handleStart(message: TelegramMessage) {
       if (served) return;
       await sendMessage(
         telegramUserId,
-        "Esta cuenta de Telegram ya está vinculada a otra compra. Si crees que es un error, contáctanos.",
+        "Esta cuenta de Telegram ya está vinculada a otra cuenta. Si crees que es un error, contáctanos.",
       );
     } else {
-      console.error("Error vinculando Telegram a la persona", linkError);
+      throw linkError;
     }
     return;
   }
 
-  await supabase
+  const { error: tokenUpdateError } = await supabase
     .from("link_tokens")
     .update({ status: "used", used_at: new Date().toISOString() })
     .eq("token", token);
+  if (tokenUpdateError) throw tokenUpdateError;
 
+  const accessConfirmed = await hasPaid(linkToken.person_id);
   await sendMessage(
     telegramUserId,
-    groupsMessage("✅ ¡Cuenta conectada! Tu compra te da acceso a los dos grupos."),
+    groupsMessage(
+      accessConfirmed
+        ? "✅ ¡Cuenta conectada! Tu suscripción activa da acceso a los dos grupos."
+        : "✅ Cuenta conectada. El acceso a los grupos se activará cuando Stripe confirme el primer pago.",
+    ),
   );
 
   await tryApproveIfEligible(telegramUserId);

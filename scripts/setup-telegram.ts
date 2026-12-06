@@ -5,8 +5,8 @@
 // Requiere en .env.local: TELEGRAM_BOT_TOKEN, TELEGRAM_CURSO_CHAT_ID,
 // TELEGRAM_VIP_CHAT_ID, NEXT_PUBLIC_SITE_URL, TELEGRAM_WEBHOOK_SECRET.
 //
-// Antes de correrlo: el bot debe ya ser administrador de ambos grupos con
-// el permiso "Invitar usuarios" (can_invite_users).
+// Antes de correrlo: el bot debe ser administrador de ambos grupos con los
+// permisos para aprobar solicitudes e invitar usuarios y expulsar miembros.
 import dotenv from "dotenv";
 import { createJoinRequestInviteLink, setWebhook, getWebhookInfo } from "../lib/telegram";
 

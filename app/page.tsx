@@ -14,7 +14,7 @@ const BENEFITS = [
 ];
 
 export default async function HomePage() {
-  const price = await formatPrice(process.env.STRIPE_PRICE_ID);
+  const price = await formatPrice(process.env.STRIPE_MONTHLY_PRICE_ID);
 
   return (
     <div>
@@ -40,7 +40,7 @@ function Hero() {
         <div className="order-2 text-left lg:order-1">
           <Reveal delay={80}>
             <span className="inline-flex items-center gap-2 rounded-full border border-gold/40 bg-gold/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-widest text-gold-light">
-              Curso + Grupo VIP en un solo pago
+              Membresía mensual · Curso + Grupo VIP
             </span>
           </Reveal>
 
@@ -64,7 +64,7 @@ function Hero() {
           <Reveal delay={260}>
             <div className="mt-10">
               <CheckoutButton className="inline-flex items-center justify-center rounded-full bg-gold px-8 py-3.5 font-semibold text-black transition hover:bg-gold-light">
-                Comprar ahora
+                Suscribirme
               </CheckoutButton>
             </div>
           </Reveal>
@@ -81,12 +81,11 @@ function OfferSection({ price }: { price: string | null }) {
         <div className="rounded-3xl border border-panel-border bg-panel p-8 sm:p-12">
           <div className="text-center">
             <span className="inline-flex items-center gap-2 rounded-full bg-gold/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-widest text-gold">
-              🔥 Un Solo Pago 🔥
+              🔁 Membresía mensual
             </span>
             <h2 className="mt-5 text-3xl font-bold text-gold-light sm:text-4xl">Curso Cero a Trader</h2>
             <p className="mt-3 text-foreground/70">
-              Incluye acceso a la comunidad VIP —{" "}
-              <span className="font-semibold text-bull">6 meses gratis</span>.
+              Incluye acceso a los grupos privados Curso y VIP mientras la suscripción esté al día.
             </p>
           </div>
 
@@ -103,9 +102,9 @@ function OfferSection({ price }: { price: string | null }) {
 
           <div className="mt-10 text-center">
             <p className="text-3xl font-bold text-gold-light">{price ?? "Ver precio al pagar"}</p>
-            <p className="mt-1 text-xs text-foreground/50">Pago único · acceso a los dos grupos de Telegram</p>
+            <p className="mt-1 text-xs text-foreground/50">36 USD al mes · suscripción recurrente</p>
             <div className="mt-6 flex justify-center">
-              <CheckoutButton>Comprar ahora</CheckoutButton>
+              <CheckoutButton>Suscribirme</CheckoutButton>
             </div>
           </div>
         </div>

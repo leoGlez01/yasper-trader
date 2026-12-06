@@ -3,11 +3,35 @@ import type Stripe from "stripe";
 import { isTestSession, stripe } from "@/lib/stripe";
 import { supabase } from "@/lib/supabase";
 import { tryApproveIfEligible } from "@/lib/access";
-import { sendPaymentFailureReport } from "@/lib/payment-report";
-import { notifyPaymentReceived } from "@/lib/telegram-admin";
+import { releaseSubscriptionCheckout } from "@/lib/subscription-checkout";
+import {
+  notifyPaymentFailure,
+  notifyPaymentRecovered,
+  sendRejoinInstructions,
+  notifySubscriptionStarted,
+} from "@/lib/subscription-admin";
 
 const DUPLICATE_KEY = "23505";
-const SEPARATE_COMMUNITY_FLOW = "community_telegram_v1";
+const MONTHLY_MEMBERSHIP_FLOW = "monthly_membership_v1";
+
+type Person = {
+  id: string;
+  email: string | null;
+  telegram_username: string | null;
+  telegram_user_id: number | null;
+  access_management: "manual" | "subscription";
+  legacy_member: boolean;
+};
+
+type StoredPurchase = {
+  id: string;
+  person_id: string;
+  last_payment_failed_at: string | null;
+  last_grace_notice_at: string | null;
+  stripe_checkout_session_id: string | null;
+  paid_at: string | null;
+  access_revoked_at: string | null;
+};
 
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
@@ -15,14 +39,14 @@ export async function POST(req: NextRequest) {
 
   let event: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(rawBody, signature ?? "", process.env.STRIPE_WEBHOOK_SECRET!);
+    const secret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!secret) throw new Error("Falta STRIPE_WEBHOOK_SECRET");
+    event = stripe.webhooks.constructEvent(rawBody, signature ?? "", secret);
   } catch (error) {
     console.error("Firma de webhook de Stripe inválida", error);
     return NextResponse.json({ error: "firma inválida" }, { status: 400 });
   }
 
-  // Stripe entrega eventos al menos una vez y reintenta ante timeouts — este
-  // guardia de idempotencia evita reprocesar el mismo evento dos veces.
   const { error: dedupeError } = await supabase
     .from("stripe_webhook_events")
     .insert({ id: event.id, type: event.type });
@@ -35,87 +59,116 @@ export async function POST(req: NextRequest) {
   try {
     if (event.type === "checkout.session.completed") {
       await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session);
+    } else if (event.type === "checkout.session.async_payment_succeeded") {
+      await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session);
+    } else if (event.type === "checkout.session.expired") {
+      await handleCheckoutExpired(event.data.object as Stripe.Checkout.Session);
     } else if (event.type === "invoice.paid") {
       await handleInvoicePaid(event.data.object as Stripe.Invoice);
     } else if (event.type === "invoice.payment_failed") {
       await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice);
-    } else if (event.type === "customer.subscription.updated") {
+    } else if (
+      event.type === "customer.subscription.updated"
+      || event.type === "customer.subscription.paused"
+      || event.type === "customer.subscription.resumed"
+    ) {
       await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
     } else if (event.type === "customer.subscription.deleted") {
       await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
     }
   } catch (error) {
     console.error(`Error procesando evento de Stripe ${event.type}`, error);
-    // La fila de idempotencia se había insertado ANTES de procesar. Si no se
-    // libera, el reintento de Stripe caería en el dedupe y devolvería 200 sin
-    // hacer nada: el evento se perdería para siempre. Liberándola, el reintento
-    // reprocesa de verdad.
-    await supabase.from("stripe_webhook_events").delete().eq("id", event.id);
+    const { error: releaseError } = await supabase
+      .from("stripe_webhook_events")
+      .delete()
+      .eq("id", event.id);
+    if (releaseError) console.error("No se pudo liberar el evento de Stripe para reintento", releaseError);
     return NextResponse.json({ error: "error interno" }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true });
 }
 
-async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
-  if (session.metadata?.product_flow === SEPARATE_COMMUNITY_FLOW) return;
-  const personId = session.client_reference_id;
-  if (!personId) return;
+async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promise<void> {
+  if (session.metadata?.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) return;
+  if (session.mode !== "subscription") throw new Error("Checkout mensual con modo no recurrente");
 
-  const customerId = typeof session.customer === "string" ? session.customer : session.customer?.id;
-  const subscriptionId = typeof session.subscription === "string" ? session.subscription : session.subscription?.id;
-  const subscription = subscriptionId ? await stripe.subscriptions.retrieve(subscriptionId) : null;
-  const { error: personError } = await supabase
+  const subscriptionId = typeof session.subscription === "string"
+    ? session.subscription
+    : session.subscription?.id;
+  if (!subscriptionId) throw new Error(`Checkout ${session.id} no tiene suscripción`);
+
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  if (subscription.metadata.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) {
+    throw new Error(`La suscripción ${subscriptionId} no tiene metadata de membresía mensual`);
+  }
+
+  const personId = session.client_reference_id ?? session.metadata.person_id;
+  if (!personId) throw new Error(`Checkout ${session.id} no tiene persona vinculada`);
+  const existing = await storedPurchase(subscriptionId);
+  const paymentConfirmed = session.payment_status === "paid" || Boolean(existing?.paid_at);
+  const { data: currentPerson, error: currentPersonError } = await supabase
+    .from("people")
+    .select("legacy_member")
+    .eq("id", personId)
+    .single();
+  if (currentPersonError || !currentPerson) {
+    throw currentPersonError ?? new Error(`No existe la persona ${personId}`);
+  }
+  const customerId = typeof session.customer === "string"
+    ? session.customer
+    : session.customer?.id;
+  const { data: person, error: personError } = await supabase
     .from("people")
     .update({
+      ...(session.livemode && paymentConfirmed && !currentPerson.legacy_member
+        ? { access_management: "subscription" }
+        : {}),
       ...(session.customer_details?.email ? { email: session.customer_details.email } : {}),
       ...(customerId ? { stripe_customer_id: customerId } : {}),
     })
-    .eq("id", personId);
-  // No es fatal: el pago ya está confirmado y registrar la compra importa más
-  // que guardar el email. Pero si falla, la persona queda sin identificar en
-  // /pagados, así que tiene que quedar en el log.
-  if (personError) console.error("No se pudo actualizar la persona con el pago", personError);
-
-  const { error: purchaseError } = await supabase.from("purchases").upsert(
-    {
-      person_id: personId,
-      stripe_checkout_session_id: session.id,
-      stripe_payment_intent_id:
-        typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id,
-      stripe_subscription_id: subscriptionId ?? null,
-      status: "paid",
-      subscription_status: subscription?.status ?? null,
-      next_payment_at: subscription?.items.data[0]?.current_period_end
-        ? new Date(subscription.items.data[0].current_period_end * 1000).toISOString()
-        : null,
-      amount_total: session.amount_total ?? null,
-      currency: session.currency ?? null,
-      paid_at: new Date().toISOString(),
-    },
-    { onConflict: "stripe_checkout_session_id" },
-  );
-  // Sin comprobarlo, un fallo del upsert era invisible: el cliente había pagado
-  // y se quedaba sin compra, sin aviso y sin acceso a los grupos.
-  if (purchaseError) throw purchaseError;
-
-  const { data: person } = await supabase
-    .from("people")
-    .select("email, telegram_username, telegram_user_id")
     .eq("id", personId)
-    .maybeSingle();
-  // Un pago de prueba no se anuncia: el aviso de "pago recibido" es para cobrar
-  // atención sobre clientes reales, y ensuciarlo con `cs_test_` hace que se
-  // tenga que revisar cada notificación.
-  if (!isTestSession(session.id)) {
-    await notifyPaymentReceived(
-      person?.email ?? (person?.telegram_username ? `@${person.telegram_username}` : personId.slice(0, 8)),
-      Boolean(subscriptionId),
+    .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+    .single();
+  if (personError || !person) throw personError ?? new Error(`No existe la persona ${personId}`);
+
+  await saveSubscriptionPurchase(personId, subscription, {
+    status: paymentConfirmed ? purchaseStatus(subscription) : "past_due",
+    stripe_checkout_session_id: session.id,
+    stripe_payment_intent_id:
+      typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id ?? null,
+    amount_total: session.amount_total,
+    currency: session.currency,
+    paid_at: paymentConfirmed ? new Date().toISOString() : null,
+    ...(paymentConfirmed
+      ? { last_payment_failed_at: null, last_grace_notice_at: null, payment_update_url: null }
+      : {}),
+  });
+  const checkoutLockId = session.metadata?.checkout_lock_id;
+  if (checkoutLockId) await releaseSubscriptionCheckout(checkoutLockId);
+
+  if (session.livemode && paymentConfirmed && !person.legacy_member && !isTestSession(session.id)) {
+    const notified = await notifySubscriptionStarted(
+      person as Person,
+      session.amount_total,
+      session.currency,
+      new Date(session.created * 1000),
     );
+    if (!notified) throw new Error("No se pudo avisar al cliente sobre la nueva suscripción");
   }
-  if (person?.telegram_user_id) {
+
+  if (paymentConfirmed && person.telegram_user_id) {
     await tryApproveIfEligible(person.telegram_user_id);
   }
+}
+
+async function handleCheckoutExpired(session: Stripe.Checkout.Session): Promise<void> {
+  if (session.metadata?.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) return;
+  const personId = session.client_reference_id ?? session.metadata.person_id;
+  const lockId = session.metadata.checkout_lock_id;
+  if (personId && lockId) await releaseSubscriptionCheckout(lockId);
 }
 
 function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
@@ -123,60 +176,215 @@ function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
   return typeof subscription === "string" ? subscription : subscription?.id ?? null;
 }
 
-async function handleInvoicePaid(invoice: Stripe.Invoice) {
-  const subscriptionId = invoiceSubscriptionId(invoice);
-  if (!subscriptionId) return;
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-  if (subscription.metadata.product_flow === SEPARATE_COMMUNITY_FLOW) return;
-  await supabase.from("purchases").update({
-    status: "paid",
-    subscription_status: subscription.status,
-    next_payment_at: subscription.items.data[0]?.current_period_end
-      ? new Date(subscription.items.data[0].current_period_end * 1000).toISOString()
-      : null,
-    last_payment_failed_at: null,
-    paid_at: new Date().toISOString(),
-  }).eq("stripe_subscription_id", subscriptionId);
+function subscriptionPeriodEnd(subscription: Stripe.Subscription): string | null {
+  const end = subscription.items.data[0]?.current_period_end;
+  return end ? new Date(end * 1000).toISOString() : null;
 }
 
-async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
-  const subscriptionId = invoiceSubscriptionId(invoice);
-  if (!subscriptionId) return;
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-  if (subscription.metadata.product_flow === SEPARATE_COMMUNITY_FLOW) return;
+function purchaseStatus(subscription: Stripe.Subscription): string {
+  if (subscription.status === "active" || subscription.status === "trialing") return "paid";
+  if (subscription.status === "canceled") return "canceled";
+  return "past_due";
+}
 
-  const { data: purchase, error: purchaseError } = await supabase
+async function resolvePersonId(subscription: Stripe.Subscription): Promise<string> {
+  const metadataPersonId = subscription.metadata.person_id;
+  if (metadataPersonId) return metadataPersonId;
+
+  const { data: purchase, error } = await supabase
     .from("purchases")
-    .select("id")
+    .select("person_id")
+    .eq("stripe_subscription_id", subscription.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!purchase) throw new Error(`No se pudo asociar la suscripción ${subscription.id} a una persona`);
+  return purchase.person_id;
+}
+
+async function ensureManagedPerson(personId: string): Promise<Person> {
+  const { data: existing, error: lookupError } = await supabase
+    .from("people")
+    .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+    .eq("id", personId)
+    .single();
+  if (lookupError || !existing) {
+    throw lookupError ?? new Error(`No existe la persona ${personId}`);
+  }
+  if (existing.legacy_member) return existing as Person;
+
+  const { data: person, error } = await supabase
+    .from("people")
+    .update({ access_management: "subscription" })
+    .eq("id", personId)
+    .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+    .single();
+  if (error || !person) throw error ?? new Error(`No existe la persona ${personId}`);
+  return person as Person;
+}
+
+async function storedPurchase(subscriptionId: string): Promise<StoredPurchase | null> {
+  const { data, error } = await supabase
+    .from("purchases")
+    .select("id, person_id, last_payment_failed_at, last_grace_notice_at, stripe_checkout_session_id, paid_at, access_revoked_at")
     .eq("stripe_subscription_id", subscriptionId)
     .maybeSingle();
-  if (purchaseError) throw purchaseError;
-  if (!purchase) return;
-
-  const { error } = await supabase.from("purchases").update({
-    status: "past_due",
-    last_payment_failed_at: new Date().toISOString(),
-  }).eq("stripe_subscription_id", subscriptionId);
   if (error) throw error;
-  await sendPaymentFailureReport();
+  return data as StoredPurchase | null;
 }
 
-async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
-  if (subscription.metadata.product_flow === SEPARATE_COMMUNITY_FLOW) return;
-  await supabase.from("purchases").update({
-    status: subscription.status === "active" || subscription.status === "trialing" ? "paid" : subscription.status === "canceled" ? "canceled" : "past_due",
+async function saveSubscriptionPurchase(
+  personId: string,
+  subscription: Stripe.Subscription,
+  extra: Record<string, unknown> = {},
+): Promise<StoredPurchase> {
+  const values = {
+    person_id: personId,
+    stripe_subscription_id: subscription.id,
+    status: purchaseStatus(subscription),
     subscription_status: subscription.status,
-    next_payment_at: subscription.items.data[0]?.current_period_end
-      ? new Date(subscription.items.data[0].current_period_end * 1000).toISOString()
-      : null,
-  }).eq("stripe_subscription_id", subscription.id);
+    next_payment_at: subscriptionPeriodEnd(subscription),
+    livemode: subscription.livemode,
+    ...extra,
+  };
+  const existing = await storedPurchase(subscription.id);
+  const result = existing
+    ? await supabase.from("purchases").update(values).eq("id", existing.id)
+      .select("id, person_id, last_payment_failed_at, last_grace_notice_at, stripe_checkout_session_id, paid_at, access_revoked_at").single()
+    : await supabase.from("purchases").insert(values)
+      .select("id, person_id, last_payment_failed_at, last_grace_notice_at, stripe_checkout_session_id, paid_at, access_revoked_at").single();
+  if (result.error || !result.data) {
+    throw result.error ?? new Error(`No se pudo guardar la suscripción ${subscription.id}`);
+  }
+  return result.data as StoredPurchase;
 }
 
-async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
-  if (subscription.metadata.product_flow === SEPARATE_COMMUNITY_FLOW) return;
-  await supabase.from("purchases").update({
+async function loadManagedSubscription(
+  subscriptionId: string,
+): Promise<{ subscription: Stripe.Subscription; personId: string } | null> {
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  if (subscription.metadata.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) return null;
+  return { subscription, personId: await resolvePersonId(subscription) };
+}
+
+async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  if (!subscriptionId) return;
+  const managed = await loadManagedSubscription(subscriptionId);
+  if (!managed) return;
+
+  const { subscription, personId } = managed;
+  const checkoutLockId = subscription.metadata.checkout_lock_id;
+  if (checkoutLockId) await releaseSubscriptionCheckout(checkoutLockId);
+  const existing = await storedPurchase(subscriptionId);
+  if (invoice.livemode) await ensureManagedPerson(personId);
+  const { data: currentPerson, error: currentPersonError } = await supabase
+    .from("people")
+    .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+    .eq("id", personId)
+    .single();
+  if (currentPersonError || !currentPerson) {
+    throw currentPersonError ?? new Error(`No existe la persona ${personId}`);
+  }
+  if (existing?.last_payment_failed_at && invoice.livemode && !currentPerson.legacy_member) {
+    const { data: person, error } = await supabase
+      .from("people")
+      .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+      .eq("id", personId)
+      .single();
+    if (error || !person) throw error ?? new Error(`No existe la persona ${personId}`);
+    const notified = await notifyPaymentRecovered(person as Person);
+    if (!notified) throw new Error("No se pudo avisar que se recuperó el pago");
+  }
+
+  await saveSubscriptionPurchase(personId, subscription, {
+    status: subscription.status === "canceled" ? "canceled" : "paid",
+    amount_total: invoice.amount_paid,
+    currency: invoice.currency,
+    paid_at: new Date().toISOString(),
+    last_payment_failed_at: null,
+    last_grace_notice_at: null,
+    access_revoked_at: null,
+    payment_update_url: null,
+  });
+
+  const { data: person, error } = await supabase
+    .from("people")
+    .select("telegram_user_id, legacy_member")
+    .eq("id", personId)
+    .maybeSingle();
+  if (error) throw error;
+  if (person?.telegram_user_id && !person.legacy_member) {
+    await tryApproveIfEligible(person.telegram_user_id);
+    if (existing?.access_revoked_at) {
+      await sendRejoinInstructions(person.telegram_user_id);
+    }
+  }
+}
+
+async function handleInvoicePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  if (!subscriptionId) return;
+  const managed = await loadManagedSubscription(subscriptionId);
+  if (!managed) return;
+
+  const { subscription, personId } = managed;
+  const existing = await storedPurchase(subscriptionId);
+  const now = new Date();
+  const failedAt = existing?.last_payment_failed_at ?? now.toISOString();
+  const { data: currentPerson, error: personError } = await supabase
+    .from("people")
+    .select("id, email, telegram_username, telegram_user_id, access_management, legacy_member")
+    .eq("id", personId)
+    .single();
+  if (personError || !currentPerson) throw personError ?? new Error(`No existe la persona ${personId}`);
+  const automaticRemoval = invoice.livemode
+    && !currentPerson.legacy_member
+    && (currentPerson.access_management === "subscription" || Boolean(existing?.paid_at));
+  const shouldNotify = invoice.livemode && !currentPerson.legacy_member;
+  const person = automaticRemoval
+    ? await ensureManagedPerson(personId)
+    : currentPerson as Person;
+  const purchase = await saveSubscriptionPurchase(personId, subscription, {
+    status: "past_due",
+    subscription_status: subscription.status,
+    last_payment_failed_at: failedAt,
+    payment_update_url: invoice.hosted_invoice_url ?? null,
+    amount_total: invoice.amount_due,
+    currency: invoice.currency,
+  });
+
+  if (!existing?.last_grace_notice_at && shouldNotify) {
+    const notified = await notifyPaymentFailure(
+      person,
+      new Date(failedAt),
+      invoice.hosted_invoice_url ?? null,
+      automaticRemoval,
+    );
+    if (!notified) throw new Error("No se pudo avisar sobre el fallo del cobro");
+    const { error } = await supabase
+      .from("purchases")
+      .update({ last_grace_notice_at: now.toISOString() })
+      .eq("id", purchase.id);
+    if (error) throw error;
+  }
+}
+
+async function handleSubscriptionUpdated(subscription: Stripe.Subscription): Promise<void> {
+  if (subscription.metadata.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) return;
+  const personId = await resolvePersonId(subscription);
+  const existing = await storedPurchase(subscription.id);
+  await saveSubscriptionPurchase(personId, subscription, {
+    ...(existing?.last_payment_failed_at
+      ? { last_payment_failed_at: existing.last_payment_failed_at }
+      : {}),
+  });
+}
+
+async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Promise<void> {
+  if (subscription.metadata.membership_flow !== MONTHLY_MEMBERSHIP_FLOW) return;
+  const personId = await resolvePersonId(subscription);
+  await saveSubscriptionPurchase(personId, subscription, {
     status: "canceled",
     subscription_status: subscription.status,
-    next_payment_at: null,
-  }).eq("stripe_subscription_id", subscription.id);
+  });
 }

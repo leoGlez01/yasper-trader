@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { isTestSession } from "./stripe";
 import { approveChatJoinRequest } from "./telegram";
+import { hasManagedSubscriptionAccess } from "./subscription-management";
 
 function chatIds(): number[] {
   const curso = process.env.TELEGRAM_CURSO_CHAT_ID;
@@ -10,19 +11,30 @@ function chatIds(): number[] {
 }
 
 export async function hasPaid(personId: string): Promise<boolean> {
-  const { data } = await supabase
+  const { data: person, error: personError } = await supabase
+    .from("people")
+    .select("access_management, legacy_member")
+    .eq("id", personId)
+    .maybeSingle();
+  if (personError) throw personError;
+  if (!person || person.legacy_member || person.access_management !== "subscription") return false;
+
+  const { data: purchases, error } = await supabase
     .from("purchases")
-    .select("id, next_payment_at, stripe_checkout_session_id")
+    .select("status, next_payment_at, last_payment_failed_at, stripe_checkout_session_id, livemode")
     .eq("person_id", personId)
-    .eq("status", "paid")
+    .not("stripe_subscription_id", "is", null)
     .limit(50);
-  // Una compra pagada en modo prueba (`cs_test_`) no da acceso a los grupos de
-  // pago: son sesiones que nunca movieron dinero. Es el mismo criterio que
-  // aplica a las estadísticas del bot, para que ambos coincidan.
-  return (data ?? []).some(
-    (purchase) =>
-      !isTestSession(purchase.stripe_checkout_session_id) &&
-      (!purchase.next_payment_at || new Date(purchase.next_payment_at) > new Date()),
+  if (error) throw error;
+
+  const livePurchases = (purchases ?? []).filter(
+    (purchase) => purchase.livemode && !isTestSession(purchase.stripe_checkout_session_id),
+  );
+  return hasManagedSubscriptionAccess(
+    person.access_management,
+    livePurchases,
+    Date.now(),
+    person.legacy_member,
   );
 }
 

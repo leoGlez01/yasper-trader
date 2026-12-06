@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { stripe } from "@/lib/stripe";
 import { supabase } from "@/lib/supabase";
 import { generateLinkToken } from "@/lib/tokens";
+import {
+  releaseSubscriptionCheckout,
+  reserveSubscriptionCheckout,
+} from "@/lib/subscription-checkout";
 
 const MAX_EMAIL_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MONTHLY_MEMBERSHIP_FLOW = "monthly_membership_v1";
 
 function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -14,28 +20,32 @@ function normalizeEmail(value: unknown): string | null {
   return email;
 }
 
-// `link_tokens.person_id` tiene FK a `people`, así que el token va primero.
-// `createdPerson` evita borrar a alguien que ya existía: si el cliente ya estaba
-// registrado, una compra fallida no debe costarle el histórico.
-async function discardPerson(personId: string, createdPerson: boolean): Promise<void> {
-  const { error: tokenError } = await supabase.from("link_tokens").delete().eq("person_id", personId);
-  if (tokenError) console.error("No se pudo borrar el link_token huérfano", tokenError);
+// `createdPerson` evita borrar a alguien que ya existía; `token` limita la
+// limpieza al enlace de este checkout y conserva cualquier otro enlace pendiente.
+async function discardPerson(
+  personId: string,
+  createdPerson: boolean,
+  token?: string,
+): Promise<void> {
+  if (token) {
+    const { error: tokenError } = await supabase.from("link_tokens").delete().eq("token", token);
+    if (tokenError) console.error("No se pudo borrar el link_token huérfano", tokenError);
+  }
   if (!createdPerson) return;
   const { error: personError } = await supabase.from("people").delete().eq("id", personId);
   if (personError) console.error("No se pudo borrar la persona huérfana", personError);
 }
 
 export async function POST(req: Request) {
-  const priceId = process.env.STRIPE_PRICE_ID;
+  const priceId = process.env.STRIPE_MONTHLY_PRICE_ID;
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
   if (!priceId || !siteUrl) {
-    return NextResponse.json({ error: "El producto no está configurado" }, { status: 500 });
+    return NextResponse.json({ error: "La suscripción mensual no está configurada" }, { status: 500 });
   }
 
   // El correo se pide ANTES de redirigir a Stripe. Si solo se recogiera tras
-  // `checkout.session.completed`, todo comprador que abandona el pago quedaría
-  // como una persona sin identificar en `people`, imposible de distinguir de un
-  // cliente real en /pendientes.
+  // `checkout.session.completed`, los intentos abandonados quedarían sin un
+  // correo fiable para reconciliar cuando el cliente sí completa el pago.
   const email = normalizeEmail((await req.json().catch(() => null))?.email);
   if (!email) {
     return NextResponse.json(
@@ -52,25 +62,43 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "El precio de Stripe no es válido" }, { status: 500 });
   }
 
-  // Reutilizar la persona si el correo ya existe. Si no, cada recompra crea una
-  // fila nueva en `people` y el `/start` posterior choca contra el índice único
-  // de `telegram_user_id`, dejando al cliente recurrente sin enlaces de grupo.
+  if (
+    price.type !== "recurring"
+    || price.recurring?.interval !== "month"
+    || price.recurring.interval_count !== 1
+    || price.unit_amount !== 3600
+    || price.currency !== "usd"
+  ) {
+    return NextResponse.json(
+      { error: "El precio configurado debe ser una suscripción mensual de 36 USD" },
+      { status: 500 },
+    );
+  }
+
+  // Reutilizar la persona permite que los clientes históricos conserven su
+  // vínculo de Telegram al iniciar una suscripción nueva.
   const { data: existing, error: existingError } = await supabase
     .from("people")
-    .select("id")
-    .ilike("email", email)
+    .select("id, legacy_member")
+    .ilike("email", email.replace(/[\\%_]/g, "\\$&"))
     .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
+    .limit(50);
   if (existingError) {
     console.error("No se pudo buscar la persona por correo", existingError);
     return NextResponse.json({ error: "No se pudo iniciar la compra" }, { status: 500 });
   }
+  const matchingPeople = existing ?? [];
+  if (matchingPeople.some((person) => person.legacy_member)) {
+    return NextResponse.json(
+      { error: "Este correo pertenece a un miembro histórico cuyo acceso se gestiona manualmente. Contacta con el administrador." },
+      { status: 409 },
+    );
+  }
 
   let personId: string;
   let createdPerson = false;
-  if (existing) {
-    personId = existing.id;
+  if (matchingPeople.length) {
+    personId = matchingPeople[0].id;
   } else {
     const { data: person, error: personError } = await supabase
       .from("people")
@@ -85,40 +113,104 @@ export async function POST(req: Request) {
     createdPerson = true;
   }
 
+  const personIds = [...new Set([...matchingPeople.map((person) => person.id), personId])];
+  const { data: currentSubscriptions, error: subscriptionsError } = await supabase
+    .from("purchases")
+    .select("status, next_payment_at")
+    .in("person_id", personIds)
+    .not("stripe_subscription_id", "is", null)
+    .in("status", ["paid", "past_due", "canceled"]);
+  if (subscriptionsError) {
+    console.error("No se pudieron comprobar las suscripciones existentes", subscriptionsError);
+    if (createdPerson) await discardPerson(personId, true);
+    return NextResponse.json({ error: "No se pudo iniciar la suscripción" }, { status: 500 });
+  }
+  const hasCurrentSubscription = (currentSubscriptions ?? []).some((purchase) =>
+    purchase.status === "past_due"
+    || !purchase.next_payment_at
+    || Date.parse(purchase.next_payment_at) > Date.now(),
+  );
+  if (hasCurrentSubscription) {
+    if (createdPerson) await discardPerson(personId, true);
+    return NextResponse.json(
+      { error: "Este correo ya tiene una suscripción activa o con un pago pendiente." },
+      { status: 409 },
+    );
+  }
+
+  const lockId = randomUUID();
+  const checkoutExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+  let reserved: boolean;
+  try {
+    reserved = await reserveSubscriptionCheckout(
+      email,
+      personId,
+      lockId,
+      checkoutExpiresAt.toISOString(),
+    );
+  } catch (error) {
+    console.error("No se pudo reservar el checkout mensual", error);
+    if (createdPerson) await discardPerson(personId, true);
+    return NextResponse.json({ error: "No se pudo iniciar la suscripción" }, { status: 500 });
+  }
+  if (!reserved) {
+    if (createdPerson) await discardPerson(personId, true);
+    return NextResponse.json(
+      { error: "Ya hay un checkout abierto para este correo. Espera a que termine o inténtalo en una hora." },
+      { status: 409 },
+    );
+  }
+
   // Desde aquí la persona ya está en la base: cualquier fallo posterior tiene que
   // deshacer el token, o cada intento fallido deja una persona fantasma inflando
   // /pendientes para siempre.
+  const token = generateLinkToken();
   const { error: tokenError } = await supabase
     .from("link_tokens")
-    .insert({ token: generateLinkToken(), person_id: personId });
+    .insert({ token, person_id: personId });
   if (tokenError) {
     console.error("No se pudo generar el link_token", tokenError);
-    await discardPerson(personId, createdPerson);
+    await releaseSubscriptionCheckout(lockId);
+    await discardPerson(personId, createdPerson, token);
     return NextResponse.json({ error: "No se pudo iniciar la compra" }, { status: 500 });
   }
 
   let session;
   try {
-    const mode = price.type === "recurring" ? "subscription" : "payment";
     session = await stripe.checkout.sessions.create({
-      mode,
+      mode: "subscription",
       managed_payments: { enabled: false },
       line_items: [{ price: priceId, quantity: 1 }],
       client_reference_id: personId,
-      // Prefill en la página de Stripe: el comprador no lo vuelve a escribir.
       customer_email: email,
-      ...(mode === "payment" ? { customer_creation: "always" as const } : {}),
+      expires_at: Math.floor(checkoutExpiresAt.getTime() / 1000),
+      metadata: {
+        membership_flow: MONTHLY_MEMBERSHIP_FLOW,
+        person_id: personId,
+        checkout_lock_id: lockId,
+      },
+      subscription_data: {
+        metadata: {
+          membership_flow: MONTHLY_MEMBERSHIP_FLOW,
+          person_id: personId,
+          checkout_lock_id: lockId,
+        },
+      },
       success_url: `${siteUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${siteUrl}/checkout/cancel`,
-    });
+    }, { idempotencyKey: lockId });
   } catch (error) {
     console.error("Stripe rechazó la creación de la sesión de checkout", error);
-    await discardPerson(personId, createdPerson);
-    return NextResponse.json({ error: "Stripe todavía no está configurado" }, { status: 500 });
+    // Stripe podría haber creado la sesión aunque la respuesta se perdiera.
+    // Conserva la reserva hasta su vencimiento para no abrir otro checkout
+    // concurrente durante ese estado ambiguo.
+    return NextResponse.json({ error: "No se pudo crear el checkout. Inténtalo más tarde." }, { status: 500 });
   }
 
   if (!session.url) {
-    await discardPerson(personId, createdPerson);
+    await stripe.checkout.sessions.expire(session.id);
+    await releaseSubscriptionCheckout(lockId);
+    await discardPerson(personId, createdPerson, token);
     return NextResponse.json({ error: "No se pudo crear la sesión de pago" }, { status: 500 });
   }
 

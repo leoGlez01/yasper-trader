@@ -80,6 +80,18 @@ export async function declineChatJoinRequest(chatId: string | number, userId: nu
   }
 }
 
+export function banChatMember(chatId: string | number, userId: number) {
+  return callTelegramApi<boolean>("banChatMember", { chat_id: chatId, user_id: userId });
+}
+
+export function unbanChatMember(chatId: string | number, userId: number) {
+  return callTelegramApi<boolean>("unbanChatMember", {
+    chat_id: chatId,
+    user_id: userId,
+    only_if_banned: true,
+  });
+}
+
 export function sendMessage(chatId: string | number, text: string) {
   return callTelegramApi("sendMessage", { chat_id: chatId, text, parse_mode: "HTML" });
 }
