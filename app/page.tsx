@@ -61,7 +61,10 @@ function Hero() {
 
           <Reveal delay={260}>
             <div className="mt-10">
-              <CheckoutButton className="inline-flex items-center justify-center rounded-full bg-gold px-8 py-3.5 font-semibold text-black transition hover:bg-gold-light">
+              <CheckoutButton
+                className="inline-flex items-center justify-center rounded-full bg-gold px-8 py-3.5 font-semibold text-black transition hover:bg-gold-light"
+                menuInFlow
+              >
                 Suscribirme
               </CheckoutButton>
             </div>
@@ -102,7 +105,7 @@ function OfferSection({ price }: { price: string | null }) {
             <p className="text-3xl font-bold text-gold-light">{price ?? "Ver precio al pagar"}</p>
             <p className="mt-1 text-xs text-foreground/50">36 USD al mes · suscripción recurrente</p>
             <div className="mt-6 flex justify-center">
-              <CheckoutButton>Suscribirme</CheckoutButton>
+              <CheckoutButton menuAlign="center">Suscribirme</CheckoutButton>
             </div>
           </div>
         </div>

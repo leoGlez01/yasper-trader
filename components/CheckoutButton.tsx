@@ -6,7 +6,7 @@ const DEFAULT_CLASSES =
   "inline-flex items-center justify-center rounded-full bg-gold px-8 py-3.5 font-semibold text-black transition hover:bg-gold-light disabled:opacity-60";
 
 const INPUT_CLASSES =
-  "w-full rounded-full border border-panel-border bg-background px-4 py-2.5 text-sm text-white placeholder:text-foreground/40 focus:border-gold focus:outline-none disabled:opacity-60";
+  "w-full rounded-full border border-panel-border bg-background px-4 py-2.5 text-base text-white placeholder:text-foreground/40 focus:border-gold focus:outline-none disabled:opacity-60 sm:text-sm";
 
 // Espejo de la validación del servidor (app/api/checkout/route.ts). El servidor
 // sigue siendo la autoridad: esto solo evita un viaje de ida y vuelta.
@@ -16,16 +16,13 @@ export function CheckoutButton({
   children,
   className,
   menuAlign = "left",
+  menuInFlow = false,
   endpoint = "/api/checkout",
 }: {
   children: React.ReactNode;
   className?: string;
-  // Por qué no "centrado": centrar el popover sobre el botón lo empuja fuera de
-  // la pantalla cuando el botón está cerca de un borde, que es justo el caso del
-  // hero (columna de texto a la izquierda) en móvil. Alineado a la izquierda
-  // siempre cae dentro del viewport; el navbar usa "right" por estar al borde
-  // derecho.
-  menuAlign?: "left" | "right";
+  menuAlign?: "left" | "center" | "right";
+  menuInFlow?: boolean;
   endpoint?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -91,9 +88,13 @@ export function CheckoutButton({
       ) : (
         <form
           onSubmit={handleSubmit}
-          className={`absolute top-full z-50 mt-2 flex w-72 flex-col gap-2 rounded-2xl border border-panel-border bg-panel p-3 shadow-xl sm:w-80 ${
-            menuAlign === "right" ? "right-0" : "left-0"
-          } max-w-[calc(100vw-2rem)]`}
+          className={`${menuInFlow ? "relative mt-2" : "absolute top-full z-50 mt-2"} flex w-72 flex-col gap-2 rounded-2xl border border-panel-border bg-panel p-3 shadow-xl sm:w-80 ${
+            menuAlign === "right"
+              ? "right-0"
+              : menuAlign === "center"
+                ? "left-1/2 -translate-x-1/2"
+                : "left-0"
+          } max-w-[calc(100vw-3rem)]`}
         >
           <input
             ref={inputRef}
