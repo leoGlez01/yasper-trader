@@ -12,7 +12,7 @@ ni otro grupo. La suscripción de Stripe cuesta 36 USD al mes y da acceso a ambo
    registros como históricos y bajo gestión manual. Si detectas un histórico que no quedó marcado,
    corrígelo en `people` antes de abrir el checkout:
    `UPDATE people SET legacy_member = true, access_management = 'manual' WHERE id = '<UUID>';`.
-2. En Vercel y `.env.local`, configura `STRIPE_MONTHLY_PRICE_ID` con el Price ID mensual de 36 USD.
+2. En Vercel y `.env.local`, configura `STRIPE_PRICE_ID` con el Price ID recurrente mensual de 36 USD.
    También se usan las variables actuales `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
    `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` y `NEXT_PUBLIC_SITE_URL`.
 3. Conserva el bot, los grupos y estos valores actuales:

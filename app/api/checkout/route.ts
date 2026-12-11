@@ -37,10 +37,19 @@ async function discardPerson(
 }
 
 export async function POST(req: Request) {
-  const priceId = process.env.STRIPE_MONTHLY_PRICE_ID;
+  const priceId = process.env.STRIPE_PRICE_ID;
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
-  if (!priceId || !siteUrl) {
-    return NextResponse.json({ error: "La suscripción mensual no está configurada" }, { status: 500 });
+  if (!priceId) {
+    return NextResponse.json(
+      { error: "Falta STRIPE_PRICE_ID en la configuración del servidor" },
+      { status: 500 },
+    );
+  }
+  if (!siteUrl) {
+    return NextResponse.json(
+      { error: "Falta NEXT_PUBLIC_SITE_URL en la configuración del servidor" },
+      { status: 500 },
+    );
   }
 
   // El correo se pide ANTES de redirigir a Stripe. Si solo se recogiera tras

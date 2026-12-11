@@ -14,7 +14,7 @@ const BENEFITS = [
 ];
 
 export default async function HomePage() {
-  const price = await formatPrice(process.env.STRIPE_MONTHLY_PRICE_ID);
+  const price = await formatPrice(process.env.STRIPE_PRICE_ID);
 
   return (
     <div>
@@ -105,7 +105,7 @@ function OfferSection({ price }: { price: string | null }) {
             <p className="text-3xl font-bold text-gold-light">{price ?? "Ver precio al pagar"}</p>
             <p className="mt-1 text-xs text-foreground/50">36 USD al mes · suscripción recurrente</p>
             <div className="mt-6 flex justify-center">
-              <CheckoutButton menuAlign="center">Suscribirme</CheckoutButton>
+              <CheckoutButton menuAlign="center" menuInFlow>Suscribirme</CheckoutButton>
             </div>
           </div>
         </div>

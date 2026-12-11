@@ -21,7 +21,7 @@ flujo separado de comunidad no se usan en la membresía actual.
 ### Stripe
 
 1. En la cuenta de Stripe correcta, usa el Price mensual recurrente de 36 USD y copia su ID en
-   `STRIPE_MONTHLY_PRICE_ID`.
+   `STRIPE_PRICE_ID`.
 2. Configura `STRIPE_SECRET_KEY` y `STRIPE_WEBHOOK_SECRET`.
 3. El webhook de producción apunta a `https://tu-dominio/api/webhooks/stripe` y escucha
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`,

@@ -24,7 +24,7 @@
 
 ### Stripe
 
-- [ ] Cargar el Price ID mensual de 36 USD como `STRIPE_MONTHLY_PRICE_ID` en Vercel.
+- [ ] Cargar el Price ID recurrente mensual de 36 USD como `STRIPE_PRICE_ID` en Vercel.
 - [ ] Mantener la clave secreta actual en `STRIPE_SECRET_KEY`.
 - [ ] Configurar el endpoint existente `https://tudominio.com/api/webhooks/stripe` con:
       `checkout.session.completed`, `checkout.session.async_payment_succeeded`,

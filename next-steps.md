@@ -20,7 +20,7 @@
    históricas/manuales. Corrige cualquier excepción en `people` antes de abrir el checkout con
    `UPDATE people SET legacy_member = true, access_management = 'manual' WHERE id = '<UUID>';`.
    No borres las tablas de la migración `0004`; quedan sin uso para conservar el historial.
-2. En Vercel, configura `STRIPE_MONTHLY_PRICE_ID` con el Price ID de Stripe de 36 USD/mes.
+2. En Vercel, configura `STRIPE_PRICE_ID` con el Price ID recurrente de Stripe de 36 USD/mes.
    Conserva las variables existentes para Stripe, Supabase y el bot actual. No hace falta configurar
    otro bot ni variables `COMMUNITY_TELEGRAM_*`.
 3. En el webhook existente de Stripe, usa `https://tu-dominio/api/webhooks/stripe` y habilita:
@@ -54,7 +54,7 @@
 
 Configura estas variables en Vercel y, para desarrollo local, en `.env.local`:
 
-- Stripe: `STRIPE_MONTHLY_PRICE_ID`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+- Stripe: `STRIPE_PRICE_ID`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
 - Supabase: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`.
 - Sitio: `NEXT_PUBLIC_SITE_URL`.
 - Telegram: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_CURSO_CHAT_ID`,
@@ -63,9 +63,10 @@ Configura estas variables en Vercel y, para desarrollo local, en `.env.local`:
 - Mantenimiento horario: `CRON_SECRET`.
 - Opcional: `NEXT_PUBLIC_HERO_VIDEO_URL`.
 
-No uses `STRIPE_PRICE_ID` (producto puntual) ni variables `COMMUNITY_*`; esos flujos ya no forman
-parte del checkout vigente. `TELEGRAM_CLIENT_CHAT_ID` es el chat privado del cliente para `/resumen`
-y avisos, no se necesita una variable `COMMUNITY_TELEGRAM_ADMIN_CHAT_ID`.
+`STRIPE_PRICE_ID` debe ser el Price recurrente mensual de 36 USD, no el ID del producto ni un precio
+de pago único. No configures variables `COMMUNITY_*`; esos flujos ya no forman parte del checkout
+vigente. `TELEGRAM_CLIENT_CHAT_ID` es el chat privado del cliente para `/resumen` y avisos, no se
+necesita una variable `COMMUNITY_TELEGRAM_ADMIN_CHAT_ID`.
 
 ## Comportamiento del bot
 
