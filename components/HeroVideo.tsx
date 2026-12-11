@@ -42,7 +42,7 @@ export function HeroVideo({ src }: { src?: string }) {
           src={src}
           loop
           playsInline
-          poster="/brand/yasper-isotipo.jpg"
+          poster="/brand/yasper-isotipo.png"
           className="h-full w-full object-cover"
         />
       ) : (
