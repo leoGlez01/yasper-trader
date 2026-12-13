@@ -1,3 +1,4 @@
+import Image from "next/image";
 import { Reveal } from "@/components/Reveal";
 import { ChartBackground } from "@/components/ChartBackground";
 import { CheckoutButton } from "@/components/CheckoutButton";
@@ -61,7 +62,21 @@ function Hero() {
 
         <Reveal delay={160}>
           <div className="rounded-3xl border border-white/10 bg-black/55 p-5 shadow-2xl shadow-black/30 backdrop-blur-sm sm:p-7">
-            <h2 className="text-xl font-semibold text-gold-light sm:text-2xl">Entras a dos grupos</h2>
+            <div className="flex items-center gap-4 sm:gap-5">
+              <Image
+                src="/brand/yasper-isotipo.png"
+                alt="Yasper Escuela"
+                width={320}
+                height={276}
+                className="h-auto w-28 shrink-0 rounded-2xl bg-white object-contain shadow-lg shadow-black/20 sm:w-36"
+              />
+              <div>
+                <h2 className="text-xl font-semibold text-gold-light sm:text-2xl">Entras a dos grupos</h2>
+                <p className="mt-2 text-sm leading-relaxed text-white/60">
+                  Análisis de mercado y formación para construir tu propio criterio.
+                </p>
+              </div>
+            </div>
 
             <div className="mt-5 space-y-4">
               <article className="rounded-2xl border border-white/10 bg-white/5 p-4 sm:p-5">
