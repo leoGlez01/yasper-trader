@@ -23,7 +23,12 @@ flujo separado de comunidad no se usan en la membresía actual.
 1. En la cuenta de Stripe correcta, usa el Price mensual recurrente de 36 USD y copia su ID en
    `STRIPE_PRICE_ID`.
 2. Configura `STRIPE_SECRET_KEY` y `STRIPE_WEBHOOK_SECRET`.
-3. El webhook de producción apunta a `https://tu-dominio/api/webhooks/stripe` y escucha
+3. Opcionalmente, configura `MONTHLY_LEGACY_CHECKOUT_EMAIL` con un único correo histórico
+   autorizado. Solo ese correo podrá iniciar el checkout y pasará a gestión mensual después de
+   completar un pago real; los demás miembros históricos seguirán bloqueados. Desde entonces, su
+   acceso dependerá de la suscripción: tras un impago, el bot lo retira al vencer la gracia de 72
+   horas, cuando se ejecute el mantenimiento programado.
+4. El webhook de producción apunta a `https://tu-dominio/api/webhooks/stripe` y escucha
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`,
    `customer.subscription.updated`, `customer.subscription.deleted`,
    `customer.subscription.paused` y `customer.subscription.resumed`.

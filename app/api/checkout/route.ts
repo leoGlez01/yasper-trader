@@ -7,6 +7,7 @@ import {
   releaseSubscriptionCheckout,
   reserveSubscriptionCheckout,
 } from "@/lib/subscription-checkout";
+import { isAllowedLegacyCheckoutEmail } from "@/lib/legacy-subscription-checkout";
 
 const MAX_EMAIL_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -97,7 +98,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "No se pudo iniciar la compra" }, { status: 500 });
   }
   const matchingPeople = existing ?? [];
-  if (matchingPeople.some((person) => person.legacy_member)) {
+  const hasLegacyMember = matchingPeople.some((person) => person.legacy_member);
+  const convertLegacyMember = hasLegacyMember
+    && isAllowedLegacyCheckoutEmail(email, process.env.MONTHLY_LEGACY_CHECKOUT_EMAIL);
+  if (hasLegacyMember && !convertLegacyMember) {
     return NextResponse.json(
       { error: "Este correo pertenece a un miembro histórico cuyo acceso se gestiona manualmente. Contacta con el administrador." },
       { status: 409 },
@@ -107,7 +111,10 @@ export async function POST(req: Request) {
   let personId: string;
   let createdPerson = false;
   if (matchingPeople.length) {
-    personId = matchingPeople[0].id;
+    const legacyPerson = convertLegacyMember
+      ? matchingPeople.find((person) => person.legacy_member)
+      : undefined;
+    personId = (legacyPerson ?? matchingPeople[0]).id;
   } else {
     const { data: person, error: personError } = await supabase
       .from("people")
@@ -197,12 +204,14 @@ export async function POST(req: Request) {
         membership_flow: MONTHLY_MEMBERSHIP_FLOW,
         person_id: personId,
         checkout_lock_id: lockId,
+        ...(convertLegacyMember ? { convert_legacy_member: "true" } : {}),
       },
       subscription_data: {
         metadata: {
           membership_flow: MONTHLY_MEMBERSHIP_FLOW,
           person_id: personId,
           checkout_lock_id: lockId,
+          ...(convertLegacyMember ? { convert_legacy_member: "true" } : {}),
         },
       },
       success_url: `${siteUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,

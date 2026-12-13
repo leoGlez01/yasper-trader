@@ -4,6 +4,7 @@ import { isTestSession, stripe } from "@/lib/stripe";
 import { supabase } from "@/lib/supabase";
 import { tryApproveIfEligible } from "@/lib/access";
 import { releaseSubscriptionCheckout } from "@/lib/subscription-checkout";
+import { shouldConvertLegacyMemberToSubscription } from "@/lib/legacy-subscription-checkout";
 import {
   notifyPaymentFailure,
   notifyPaymentRecovered,
@@ -118,11 +119,25 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promis
   const customerId = typeof session.customer === "string"
     ? session.customer
     : session.customer?.id;
+  const shouldManageSubscription = session.livemode
+    && paymentConfirmed
+    && !isTestSession(session.id);
   const { data: person, error: personError } = await supabase
     .from("people")
     .update({
-      ...(session.livemode && paymentConfirmed && !currentPerson.legacy_member
-        ? { access_management: "subscription" }
+      ...(shouldManageSubscription
+        ? {
+            access_management: "subscription",
+            ...(shouldConvertLegacyMemberToSubscription(
+              currentPerson.legacy_member,
+              session.metadata?.convert_legacy_member === "true",
+              session.livemode,
+              paymentConfirmed,
+              isTestSession(session.id),
+            )
+              ? { legacy_member: false }
+              : {}),
+          }
         : {}),
       ...(session.customer_details?.email ? { email: session.customer_details.email } : {}),
       ...(customerId ? { stripe_customer_id: customerId } : {}),
